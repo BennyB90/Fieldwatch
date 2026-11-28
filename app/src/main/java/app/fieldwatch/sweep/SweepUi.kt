@@ -184,7 +184,7 @@ fun SweepRoot(
                             else { tab = item; comparing = false; comparisonSessionId = null; selectedSessionId = null; selectedFindingId = null; selectedFleetId = null }
                         },
                         icon = { Icon(item.icon, contentDescription = null) },
-                        label = { Text(item.label) },
+                        label = { Text(item.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp)) },
                         colors = NavigationBarItemDefaults.colors(selectedIconColor = SweepInk, selectedTextColor = SweepInk, indicatorColor = SweepPale, unselectedIconColor = SweepMuted, unselectedTextColor = SweepMuted),
                     )
                 }
@@ -194,7 +194,9 @@ fun SweepRoot(
         Box(Modifier.padding(inset).fillMaxSize()) {
             when {
                 finding != null -> FindingDetail(finding, findingSession!!.demo, now, onMap)
-                selectedSession != null -> SessionReport(selectedSession, now, { selectedFindingId = it.id }, { shareSessionId = selectedSession.id }, { deleteSessionId = selectedSession.id })
+                selectedSession != null -> tabState.SaveableStateProvider("report-${selectedSession.id}") {
+                    SessionReport(selectedSession, now, { selectedFindingId = it.id }, { shareSessionId = selectedSession.id }, { deleteSessionId = selectedSession.id })
+                }
                 fleet != null -> CatalogDetail(fleet)
                 comparing -> SweepComparisonScreen(history) { session, selected -> comparisonSessionId = session.id; selectedFindingId = selected.id }
                 else -> tabState.SaveableStateProvider(tab.name) {
@@ -255,24 +257,29 @@ private fun ScanScreen(
     monasEnabled: Boolean, onMonas: () -> Unit,
 ) {
     val active = session?.state == SweepSessionState.ACTIVE && !session.demo
-    val scroll = rememberScrollState()
-    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 22.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        Spacer(Modifier.height(2.dp))
+    FindingsList(session, now, onFinding, header = { triage ->
         if (session?.demo == true) {
             Notice(Icons.Outlined.Science, "Sample session", "These example signals demonstrate the interface. They are not observations from your phone.", Color(0xFFF1E8D3))
         }
         ScanHero(session, starting, now, onStart, onStop, onClearDemo)
-        OutlinedButton(onClick = onSpaces, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Outlined.Home, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Spaces")
+        if (session != null) {
+            TriageCard(triage)
+            Counts(session.findings)
         }
-        OutlinedButton(onThermal, modifier = Modifier.fillMaxWidth()) { Text("Thermal") }
-        OutlinedButton(onSpectrum, modifier = Modifier.fillMaxWidth()) { Text("Spectrum") }
-        if (monasEnabled) OutlinedButton(onMonas, modifier = Modifier.fillMaxWidth()) { Text("Monas SDR") }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ToolCard("Spaces", "Room baselines", Icons.Outlined.Home, onSpaces, Modifier.weight(1f))
+                ToolCard("Thermal", "USB-C heat check", Icons.Outlined.DeviceThermostat, onThermal, Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ToolCard("Spectrum", "USB RF sweep", Icons.Outlined.GraphicEq, onSpectrum, Modifier.weight(1f))
+                if (monasEnabled) ToolCard("Monas SDR", "RF companion", Icons.Outlined.Sensors, onMonas, Modifier.weight(1f))
+            }
+        }
         if (error != null) Notice(Icons.Outlined.WarningAmber, "Scan needs attention", error, MaterialTheme.colorScheme.errorContainer)
         if (session?.error != null && session.error != error) Notice(Icons.Outlined.WarningAmber, "Session note", session.error, MaterialTheme.colorScheme.errorContainer)
-        RadioCoverage(if (session != null && !active) session.coverage else coverage, onSettings, sample = session?.demo == true)
+        RadioCoverage(if (session != null && !active) session.coverage else coverage, onSettings,
+            sample = session?.demo == true, scanAttempted = session != null)
         if (session == null) {
             SectionHeading("A little awareness goes a long way.")
             Text("Look for nearby tracker broadcasts, camera indicators, Remote ID drones and other matching signals.", style = MaterialTheme.typography.bodyLarge, color = SweepMuted)
@@ -281,20 +288,27 @@ private fun ScanScreen(
             OutlinedButton(onClick = onDemo, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) {
                 Icon(Icons.Outlined.Science, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("View sample session")
             }
-        } else {
-            Counts(session.findings)
-            if (!active) {
+        } else if (!active) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = { onShare(session) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) {
                         Icon(Icons.Outlined.IosShare, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(if (session.demo) "Share sample" else "Share report")
                     }
                     if (session.demo) TextButton(onClick = onClearDemo, modifier = Modifier.heightIn(min = 48.dp)) { Text("Exit sample") }
                 }
-            }
-            FindingsList(session.findings, now, session.demo, onFinding)
-            ScanLimits()
         }
-        Spacer(Modifier.height(4.dp))
+    }, footer = { if (session != null) ScanLimits() })
+}
+
+@Composable
+private fun ToolCard(title: String, subtitle: String, icon: ImageVector, onClick: () -> Unit, modifier: Modifier) {
+    OutlinedCard(onClick = onClick, modifier = modifier.heightIn(min = 48.dp)) {
+        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(20.dp), tint = SweepTeal)
+            Column {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = SweepMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 
@@ -350,12 +364,28 @@ private fun ScanHero(session: SweepSession?, starting: Boolean, now: Long, onSta
 }
 
 @Composable
-private fun RadioCoverage(coverage: SweepCoverage, onSettings: () -> Unit, sample: Boolean) {
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(18.dp)).border(1.dp, SweepLine, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(if (sample) "Sample radio coverage" else "Radio coverage", style = MaterialTheme.typography.titleSmall)
+private fun RadioCoverage(coverage: SweepCoverage, onSettings: () -> Unit, sample: Boolean, scanAttempted: Boolean) {
+    val needsAttention = coverage.droppedSamples > 0 || !sample && (!coverage.bleReady || !coverage.wifiReady ||
+        (scanAttempted && coverage.wifiNanSupported && !coverage.wifiNanRunning))
+    var showDetails by rememberSaveable(needsAttention) { mutableStateOf(false) }
+    val expanded = needsAttention || showDetails
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(18.dp)).border(1.dp, SweepLine, RoundedCornerShape(18.dp)).padding(horizontal = 12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val status = when {
+                needsAttention -> "Radio coverage needs attention"
+                sample -> "Sample radios"
+                else -> "Radios ready"
+            }
+            val counts = "BLE (${coverage.bleSamples}) · Wi-Fi (${coverage.wifiSamples})" +
+                if (coverage.wifiNanSamples > 0) " · NAN (${coverage.wifiNanSamples})" else ""
+            Text(if (needsAttention) status else "$status · $counts", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+            if (!needsAttention) IconButton({ showDetails = !showDetails }, modifier = Modifier.size(48.dp)) {
+                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    if (expanded) "Collapse radio coverage" else "Expand radio coverage")
+            }
             TextButton(onClick = onSettings, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), modifier = Modifier.heightIn(min = 48.dp)) { Text("Settings", style = MaterialTheme.typography.labelMedium) }
         }
+        if (expanded) Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         RadioRow(Icons.Outlined.Bluetooth, "Bluetooth LE", coverage.bleReady, coverage.bleSupported, coverage.bleStatus, coverage.bleSamples)
         HorizontalDivider(color = SweepLine)
         RadioRow(Icons.Outlined.Wifi, "Wi-Fi", coverage.wifiReady, coverage.wifiSupported, coverage.wifiStatus, coverage.wifiSamples)
@@ -367,6 +397,7 @@ private fun RadioCoverage(coverage: SweepCoverage, onSettings: () -> Unit, sampl
             style = MaterialTheme.typography.bodySmall, color = SweepMuted,
         )
         if (!sample) Text("Hardware capability does not establish reception of every Remote ID broadcast mode.", style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+        }
     }
 }
 
@@ -403,17 +434,34 @@ private fun CategoryGuide() {
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
+internal fun TriageCard(summary: TriageSummary, guidance: String? = null, checklist: String? = null) {
+    Column(Modifier.fillMaxWidth().background(SweepPale, RoundedCornerShape(18.dp)).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(summary.headline, style = MaterialTheme.typography.titleLarge, color = SweepInk)
+        if (guidance != null) Text(guidance, style = MaterialTheme.typography.bodyMedium)
+        Text(summary.detail, style = MaterialTheme.typography.bodySmall, color = SweepInk)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            TinyTag("Priority ${summary.priorityCount}", SweepCream, if (summary.priorityCount > 0) Color(0xFF7A4B0C) else SweepInk)
+            TinyTag("Strong nearby ${summary.strongNearbyCount}", SweepCream, Color(0xFF065E56))
+            TinyTag("Background ${summary.backgroundCount}", SweepCream, SweepMuted)
+            if (checklist != null) TinyTag("Checklist $checklist", SweepInk, SweepCream)
+        }
+    }
+}
+
+@Composable
 private fun Counts(findings: List<SweepFinding>) {
-    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    val counts = remember(findings) { findings.groupingBy { it.category }.eachCount() }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SweepCategory.entries.chunked(2).forEach { pair ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 pair.forEach { category ->
-                    Row(Modifier.weight(1f).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp)).border(1.dp, SweepLine, RoundedCornerShape(16.dp)).padding(13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(category.icon(), null, tint = category.color(), modifier = Modifier.size(20.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(category.shortLabel(), style = MaterialTheme.typography.labelMedium, color = SweepMuted)
-                            Text(findings.count { it.category == category }.toString(), style = MaterialTheme.typography.titleLarge)
-                        }
+                    Row(Modifier.weight(1f).padding(4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(category.icon(), null, tint = category.color(), modifier = Modifier.size(16.dp))
+                        Text(if (category == SweepCategory.TRACKER) "Tracker signals" else category.shortLabel(),
+                            style = MaterialTheme.typography.labelMedium, color = SweepMuted)
+                        Text((counts[category] ?: 0).toString(), style = MaterialTheme.typography.titleSmall)
                     }
                 }
             }
@@ -422,51 +470,105 @@ private fun Counts(findings: List<SweepFinding>) {
 }
 
 @Composable
-private fun FindingsList(findings: List<SweepFinding>, now: Long, demo: Boolean, onFinding: (SweepFinding) -> Unit) {
-    var filter by rememberSaveable { mutableStateOf<SweepCategory?>(null) }
-    val filtered = findings.filter { filter == null || it.category == filter }.sortedByDescending { if (Rssi.measured(it.rssi)) it.rssi else Int.MIN_VALUE }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+private fun FindingsList(
+    session: SweepSession?, now: Long, onFinding: (SweepFinding) -> Unit,
+    header: @Composable ColumnScope.(TriageSummary) -> Unit, footer: @Composable ColumnScope.() -> Unit,
+) {
+    val findings = session?.findings.orEmpty()
+    val triage = remember(findings) { SweepTriage.summarize(findings) }
+    var nearby by rememberSaveable(session?.id) { mutableStateOf(true) }
+    var filter by rememberSaveable(session?.id) { mutableStateOf<SweepCategory?>(null) }
+    val scoped = remember(findings, nearby) { if (nearby) findings.filter(SweepTriage::isNearbyOrPriority) else findings }
+    val counts = remember(scoped) { scoped.groupingBy { it.category }.eachCount() }
+    val filtered = remember(scoped, filter) {
+        scoped.filter { filter == null || it.category == filter }
+            .sortedWith(
+                compareByDescending<SweepFinding> { SweepTriage.isPriority(it) }
+                    .thenByDescending { if (Rssi.measured(it.rssi)) it.rssi else Int.MIN_VALUE }
+            )
+    }
+    val backgroundRange = remember(findings) {
+        SweepTriage.backgroundRange(findings.filterNot(SweepTriage::isNearbyOrPriority))
+    }
+    val showAll = { nearby = false; filter = null }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item(key = "header") {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { header(triage) }
+        }
+        if (session == null) return@LazyColumn
+        item(key = "scope") {
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             SectionHeading("Observed signals", Modifier.weight(1f))
             Text("${findings.size} TOTAL", style = MaterialTheme.typography.labelSmall, color = SweepMuted)
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            FilterChip(selected = filter == null, onClick = { filter = null }, label = { Text("All") })
-            SweepCategory.entries.forEach { category -> FilterChip(selected = filter == category, onClick = { filter = category }, label = { Text(category.shortLabel()) }) }
-        }
-        if (filtered.isEmpty()) {
-            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(19.dp)).padding(22.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.WifiTetheringOff, null, tint = SweepMuted, modifier = Modifier.size(28.dp))
-                Text("No matching signals observed", style = MaterialTheme.typography.titleMedium)
-                Text(if (filter == null) "Some devices stay silent or use signals this phone cannot receive. This result does not establish that a room is free of cameras, microphones or trackers." else "No ${filter!!.shortLabel().lowercase(Locale.US)} match is present in this session. Try the All filter to review other observations.", style = MaterialTheme.typography.bodyMedium, color = SweepMuted)
             }
-        } else {
-            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(19.dp)).border(1.dp, SweepLine, RoundedCornerShape(19.dp))) {
-                filtered.forEachIndexed { index, finding ->
-                    FindingRow(finding, now, demo, { onFinding(finding) })
-                    if (index < filtered.lastIndex) HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = SweepLine)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                FilterChip(nearby, { nearby = true }, label = { Text("Nearby & priority (${triage.nearbyOrPriorityCount})") })
+                FilterChip(!nearby, { nearby = false }, label = { Text("All (${findings.size})") })
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                FilterChip(filter == null, { filter = null }, label = { Text("All (${scoped.size})") })
+                SweepCategory.entries.forEach { category ->
+                    FilterChip(filter == category, { filter = category }, label = { Text("${category.shortLabel()} (${counts[category] ?: 0})") })
+                }
+            }
+          }
+        }
+        items(filtered, key = { "finding-${it.id}" }) { finding ->
+            FindingRow(finding, now, session.demo) { onFinding(finding) }
+        }
+        if (filtered.isEmpty() || nearby && triage.backgroundCount > 0) item(key = "scope-notice") {
+            OutlinedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (filtered.isEmpty()) Text(if (findings.isEmpty()) "No signals observed yet" else "No signals match these filters",
+                        style = MaterialTheme.typography.titleSmall)
+                    if (nearby && triage.backgroundCount > 0) Text(
+                        "${triage.backgroundCount} background ${if (triage.backgroundCount == 1) "signal" else "signals"} ($backgroundRange) collapsed to reduce noise. RSSI is a rough proximity clue, not distance.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (findings.isNotEmpty()) OutlinedButton(showAll) { Text("Show all ${findings.size} signals") }
                 }
             }
         }
-        if (findings.isNotEmpty()) Text(if (demo) "Sample signal strength is shown in dBm; it does not provide distance or direction." else "Observation ages are relative to the phone’s current clock. Signal strength is shown in dBm; it does not provide distance or direction.", style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+        item(key = "footer") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!session.demo && findings.isNotEmpty()) Text("Observation ages are relative to the phone’s current clock.",
+                    style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+                footer()
+            }
+        }
     }
 }
 
 @Composable
 private fun FindingRow(finding: SweepFinding, now: Long, demo: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 17.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        CategoryGlyph(finding.category)
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+        .border(1.dp, SweepLine, RoundedCornerShape(14.dp))
+        .clickable(onClick = onClick).padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(finding.category.icon(), finding.category.longLabel(), Modifier.size(18.dp), tint = finding.category.color())
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(finding.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(SweepTriage.displayName(finding), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(SweepTriage.plainSummary(finding), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${finding.transport} · ${if (demo) "sample" else age(now, finding.lastSeenAt)}", style = MaterialTheme.typography.bodySmall, color = SweepMuted)
             if (finding.dronePins.isNotEmpty()) Text("${finding.dronePins.size} reported ${if (finding.dronePins.size == 1) "position" else "positions"}", style = MaterialTheme.typography.bodySmall, color = SweepTeal)
         }
         Column(horizontalAlignment = Alignment.End) {
-            Text(if (Rssi.measured(finding.rssi)) "${finding.rssi}" else "—", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleSmall)
-            Text(if (Rssi.measured(finding.rssi)) "dBm" else "unavailable", style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+            if (Rssi.measured(finding.rssi)) Text("${finding.rssi} dBm", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
+            StrengthPill(finding.rssi)
         }
-        Icon(Icons.Outlined.ChevronRight, null, tint = SweepMuted, modifier = Modifier.size(17.dp))
     }
+}
+
+@Composable
+internal fun StrengthPill(rssi: Int, includeRssi: Boolean = false) {
+    val band = SweepTriage.band(rssi)
+    val (background, foreground) = when (band) {
+        SignalBand.STRONG -> SweepPale to Color(0xFF065E56)
+        SignalBand.MODERATE -> Color(0xFFF3E9D5) to Color(0xFF7A4B0C)
+        SignalBand.WEAK, SignalBand.UNAVAILABLE -> SweepCream to SweepMuted
+    }
+    val label = band.label.substringBefore(" ·")
+    TinyTag(if (includeRssi && band != SignalBand.UNAVAILABLE) "$rssi dBm · $label" else label, background, foreground)
 }
 
 @Composable
@@ -476,11 +578,11 @@ private fun FindingDetail(finding: SweepFinding, demo: Boolean, now: Long, onMap
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
             CategoryGlyph(finding.category, large = true)
             Column(Modifier.weight(1f)) {
-                Text(finding.name, style = MaterialTheme.typography.headlineMedium)
+                Text(SweepTriage.displayName(finding), style = MaterialTheme.typography.headlineMedium)
                 Text("${finding.category.longLabel()} · ${finding.transport}", style = MaterialTheme.typography.bodyMedium, color = SweepMuted, modifier = Modifier.padding(top = 5.dp))
             }
         }
-        Notice(Icons.Outlined.ManageSearch, "What this observation means", finding.interpretation)
+        Notice(Icons.Outlined.ManageSearch, "What this observation means", SweepTriage.displayInterpretation(finding))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             Metric("LATEST SIGNAL", if (Rssi.measured(finding.rssi)) "${finding.rssi} dBm" else "Unavailable", Modifier.weight(1f))
             Metric("OBSERVATIONS", finding.observations.toString(), Modifier.weight(1f))
@@ -562,10 +664,11 @@ private fun SessionsScreen(history: List<SweepSession>, now: Long, onSession: (S
 
 @Composable
 private fun SessionReport(session: SweepSession, now: Long, onFinding: (SweepFinding) -> Unit, onShare: () -> Unit, onDelete: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    FindingsList(session, now, onFinding, header = { triage ->
         TinyTag(if (session.demo) "SAMPLE REPORT" else if (session.state == SweepSessionState.INTERRUPTED) "INTERRUPTED SESSION" else "LOCAL REPORT", if (session.demo) Color(0xFFF1E8D3) else SweepPale, SweepInk)
         Text(dateTime(session.startedAt), style = MaterialTheme.typography.headlineMedium)
         Text("${sessionDuration(session, now)} · ${session.findings.size} observed radios", style = MaterialTheme.typography.bodyLarge, color = SweepMuted)
+        TriageCard(triage)
         Counts(session.findings)
         if (session.error != null) Notice(Icons.Outlined.WarningAmber, "Session note", session.error, MaterialTheme.colorScheme.errorContainer)
         Button(onClick = onShare, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(15.dp)) { Icon(Icons.Outlined.IosShare, null, Modifier.size(19.dp)); Spacer(Modifier.width(9.dp)); Text("Share report") }
@@ -581,11 +684,11 @@ private fun SessionReport(session: SweepSession, now: Long, onFinding: (SweepFin
             if (session.coverage.droppedSamples > 0) KeyValue("Dropped samples", session.coverage.droppedSamples.toString())
             if (session.startBattery != null && session.endBattery != null) KeyValue("Battery", "${session.startBattery}% → ${session.endBattery}%")
         }
-        FindingsList(session.findings, now, session.demo, onFinding)
+    }, footer = {
         ScanLimits()
         if (!session.demo) TextButton(onClick = onDelete, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(8.dp)); Text("Delete session", color = MaterialTheme.colorScheme.error) }
         Spacer(Modifier.height(8.dp))
-    }
+    })
 }
 
 @Composable

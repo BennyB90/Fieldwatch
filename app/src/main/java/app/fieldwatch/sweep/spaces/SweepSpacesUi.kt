@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -26,11 +27,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.fieldwatch.sweep.StrengthPill
 import app.fieldwatch.sweep.SweepComparisons
 import app.fieldwatch.sweep.SweepFinding
 import app.fieldwatch.sweep.SweepMapper
+import app.fieldwatch.sweep.SweepMuted
 import app.fieldwatch.sweep.SweepSession
+import app.fieldwatch.sweep.SweepTeal
+import app.fieldwatch.sweep.SweepTriage
+import app.fieldwatch.sweep.TriageCard
 import app.fieldwatch.sweep.thermal.SweepThermalActivity
 import app.fieldwatch.sweep.spectrum.SpectrumPreset
 import app.fieldwatch.sweep.spectrum.deciDbm
@@ -391,52 +399,153 @@ private fun InspectSpace(
     onSave: (List<SpaceChecklistItem>) -> Unit,
 ) {
     val diff = remember(space.baseline, space.expectedDevices, scan) { SpaceAnalyzer.diff(space, scan) }
+    val triage = remember(scan.findings) { SweepTriage.summarize(scan.findings) }
+    val (nearbyNew, weakNew) = remember(diff.newFindings) { diff.newFindings.partition(SweepTriage::isNearbyOrPriority) }
+    val (nearbyUnresolved, weakUnresolved) = remember(diff.unresolvedFindings) { diff.unresolvedFindings.partition(SweepTriage::isNearbyOrPriority) }
+    val weakNewRange = remember(weakNew) { SweepTriage.backgroundRange(weakNew) }
+    val weakUnresolvedRange = remember(weakUnresolved) { SweepTriage.backgroundRange(weakUnresolved) }
     val template = remember(space.kind) { SpaceChecklists.forKind(space.kind) }
     var statuses by rememberSaveable { mutableStateOf(template.map { it.status.name }) }
     var notes by rememberSaveable { mutableStateOf(template.map { "" }) }
+    var weakNewOpen by rememberSaveable { mutableStateOf(false) }
+    var weakUnresolvedOpen by rememberSaveable { mutableStateOf(false) }
     var expectedOpen by rememberSaveable { mutableStateOf(false) }
+    var missingOpen by rememberSaveable { mutableStateOf(false) }
+    var expandedIds by rememberSaveable { mutableStateOf(ArrayList<String>()) }
     val expectedKeys = remember(space.expectedDevices) { space.expectedDevices.mapTo(mutableSetOf()) { it.key } }
-    fun LazyListScope.findings(list: List<SweepFinding>) {
-        items(list) { finding ->
+    val completedChecklist = statuses.count { it != ChecklistStatus.UNCHECKED.name }
+
+    fun toggleExpanded(itemKey: String) {
+        expandedIds = ArrayList(expandedIds).apply {
+            if (!remove(itemKey)) add(itemKey)
+        }
+    }
+
+    fun LazyListScope.findings(section: String, list: List<SweepFinding>) {
+        itemsIndexed(list, key = { index, finding -> "$section-$index-${finding.id}" }) { index, finding ->
             val key = SweepComparisons.key(finding)
-            Column {
-                Text(finding.name.ifBlank { SweepMapper.categoryLabel(finding.category) }, style = MaterialTheme.typography.titleSmall)
-                Text(listOfNotNull(finding.transport, key?.substringAfter(':')).joinToString(" · "))
-                if (key != null && diff.comparable[key] === finding) {
-                    val expected = key in expectedKeys
-                    TextButton({ onExpected(key, expected) }, enabled = !busy) {
-                        Text(if (expected) "Remove expected" else "Mark expected")
+            val cardKey = "$section-$index-${finding.id}"
+            val comparable = key != null && diff.comparable[key] === finding
+            val expected = key != null && key in expectedKeys
+            SpaceFindingCard(
+                finding = finding,
+                shortIdentifier = key?.substringAfter(':'),
+                comparable = comparable,
+                expected = expected,
+                expanded = cardKey in expandedIds,
+                busy = busy,
+                onToggleExpand = { toggleExpanded(cardKey) },
+                onExpected = { if (key != null) onExpected(key, expected) },
+            )
+        }
+    }
+
+    SpaceList {
+        item(key = "inspect-header") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Heading(space.name)
+                Text("Room Scan · ${date(scan.startedAt)}", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Wi-Fi AP ${scan.coverage.wifiSamples} · BLE ${scan.coverage.bleSamples} · Wi-Fi Aware ${scan.coverage.wifiNanSamples} samples",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SweepMuted,
+                )
+            }
+        }
+        item(key = "inspect-triage") {
+            TriageCard(
+                summary = triage,
+                guidance = if (space.baseline == null) {
+                    "No baseline set yet — signals are grouped by signal strength so you can inspect strong nearby devices first, or set a baseline after marking expected devices."
+                } else {
+                    "${diff.newFindings.size} new since baseline · ${diff.expectedFindings.size} expected · ${diff.unresolvedFindings.size} unresolved."
+                },
+                checklist = "$completedChecklist/${template.size}",
+            )
+        }
+        if (space.baseline != null) {
+            item(key = "new-heading") { Heading("New since baseline (${diff.newFindings.size})") }
+            if (nearbyNew.isNotEmpty()) {
+                findings("new-near", nearbyNew)
+            } else {
+                item(key = "new-empty") {
+                    Text(
+                        if (diff.newFindings.isEmpty()) "No new comparable addresses observed since baseline."
+                        else "No strong nearby or priority new signals.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SweepMuted,
+                    )
+                }
+            }
+            if (weakNew.isNotEmpty()) {
+                item(key = "new-weak-toggle") {
+                    OutlinedButton({ weakNewOpen = !weakNewOpen }, modifier = Modifier.fillMaxWidth()) {
+                        Text("${if (weakNewOpen) "Hide" else "Show"} ${weakNew.size} weaker / background new signals ($weakNewRange)")
                     }
+                }
+                if (weakNewOpen) findings("new-weak", weakNew)
+            }
+        }
+        if (diff.expectedFindings.isNotEmpty() || space.baseline != null) {
+            item(key = "expected-toggle") {
+                OutlinedButton({ expectedOpen = !expectedOpen }, modifier = Modifier.fillMaxWidth()) {
+                    Text("${if (expectedOpen) "Hide" else "Show"} expected / baseline matched (${diff.expectedFindings.size})")
+                }
+            }
+            if (expectedOpen) findings("expected", diff.expectedFindings)
+        }
+        if (diff.notReobservedBaseline.isNotEmpty()) {
+            if (diff.notReobservedBaseline.size <= 4) {
+                item(key = "missing-heading") { Heading("Not reobserved from baseline (${diff.notReobservedBaseline.size})") }
+                items(diff.notReobservedBaseline, key = { "missing-${it.key}" }) { device ->
+                    Text("${device.name.ifBlank { SweepMapper.categoryLabel(device.category) }} · ${device.key}", style = MaterialTheme.typography.bodySmall)
+                }
+            } else {
+                item(key = "missing-toggle") {
+                    OutlinedButton({ missingOpen = !missingOpen }, modifier = Modifier.fillMaxWidth()) {
+                        Text("${if (missingOpen) "Hide" else "Show"} ${diff.notReobservedBaseline.size} not reobserved from baseline")
+                    }
+                }
+                if (missingOpen) items(diff.notReobservedBaseline, key = { "missing-${it.key}" }) { device ->
+                    Text("${device.name.ifBlank { SweepMapper.categoryLabel(device.category) }} · ${device.key}", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
-    }
-    SpaceList {
-        item {
-            Heading(space.name)
-            Text("Room Scan · ${date(scan.startedAt)}")
-            Text("Wi-Fi AP ${scan.coverage.wifiSamples} · BLE ${scan.coverage.bleSamples} · Wi-Fi Aware ${scan.coverage.wifiNanSamples} samples")
-            if (space.baseline == null) Text(SpaceWarning.NO_BASELINE.message)
+        item(key = "unresolved-heading") {
+            Heading(
+                if (space.baseline == null) "Observed signals — no baseline (${diff.unresolvedFindings.size})"
+                else "Unresolved / rotating addresses (${diff.unresolvedFindings.size})"
+            )
         }
-        item { Heading("New since baseline (${diff.newFindings.size})") }
-        findings(diff.newFindings)
-        item { OutlinedButton({ expectedOpen = !expectedOpen }) {
-            Text("${if (expectedOpen) "Hide" else "Show"} expected / baseline matched (${diff.expectedFindings.size})")
-        } }
-        if (expectedOpen) findings(diff.expectedFindings)
-        item { Heading("Not reobserved from baseline (${diff.notReobservedBaseline.size})") }
-        items(diff.notReobservedBaseline) { device ->
-            Text("${device.name.ifBlank { SweepMapper.categoryLabel(device.category) }} · ${device.key}")
+        if (nearbyUnresolved.isNotEmpty()) {
+            findings("unresolved-near", nearbyUnresolved)
+        } else if (diff.unresolvedFindings.isNotEmpty()) {
+            item(key = "unresolved-near-empty") {
+                Text("No strong nearby or priority signals in this group.", style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+            }
+        } else {
+            item(key = "unresolved-none") {
+                Text("No unresolved signals in this scan.", style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+            }
         }
-        item { Heading("Unresolved (${diff.unresolvedFindings.size})") }
-        findings(diff.unresolvedFindings)
-        item {
-            Heading("Comparison limits")
-            Text("A transmitter can be missed on a scan. An address match does not establish physical identity.")
-            if ((space.baseline?.unresolvedCount ?: 0) > 0) Text("Unresolved baseline records: ${space.baseline?.unresolvedCount}")
-            diff.warnings.filterNot { it == SpaceWarning.NO_BASELINE }.forEach { Text(it.message) }
+        if (weakUnresolved.isNotEmpty()) {
+            item(key = "unresolved-weak-toggle") {
+                OutlinedButton({ weakUnresolvedOpen = !weakUnresolvedOpen }, modifier = Modifier.fillMaxWidth()) {
+                    Text("${if (weakUnresolvedOpen) "Hide" else "Show"} ${weakUnresolved.size} weaker / background signals ($weakUnresolvedRange)")
+                }
+            }
+            if (weakUnresolvedOpen) findings("unresolved-weak", weakUnresolved)
         }
-        item {
+        item(key = "comparison-limits") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Heading("Comparison limits")
+                Text("A transmitter can be missed on a scan. An address match does not establish physical identity.", style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+                if (space.baseline == null) Text(SpaceWarning.NO_BASELINE.message, style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+                if ((space.baseline?.unresolvedCount ?: 0) > 0) Text("Unresolved baseline records: ${space.baseline?.unresolvedCount}", style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+                diff.warnings.filterNot { it == SpaceWarning.NO_BASELINE }.forEach { Text(it.message, style = MaterialTheme.typography.bodySmall, color = SweepMuted) }
+            }
+        }
+        item(key = "spectrum-heading") {
             Heading("USB wideband spectrum")
             SpectrumBandPicker("Measure band check", onSpectrum, enabled = !busy)
         }
@@ -450,8 +559,8 @@ private fun InspectSpace(
             } else Text("Earlier band baseline unavailable.")
             TextButton({ onRemoveSpectrum(check.presetId) }, enabled = !busy) { Text("Remove band check") }
         }
-        item { Heading("Guided physical checklist") }
-        items(template.size) { index ->
+        item(key = "checklist-heading") { Heading("Guided physical checklist ($completedChecklist/${template.size})") }
+        items(template.size, key = { "checklist-${template[it].id}" }) { index ->
             val item = template[index]
             val status = ChecklistStatus.valueOf(statuses[index])
             var choosing by remember { mutableStateOf(false) }
@@ -489,13 +598,71 @@ private fun InspectSpace(
                 }
             }
         }
-        item {
-            val completed = statuses.count { it != ChecklistStatus.UNCHECKED.name }
-            Text("$completed of ${template.size} outcomes recorded")
+        item(key = "save-inspection") {
+            Text("$completedChecklist of ${template.size} outcomes recorded")
             Button(onClick = {
                 onSave(template.mapIndexed { index, item -> item.copy(status = ChecklistStatus.valueOf(statuses[index]),
                     note = notes[index], thermal = thermal[item.id]) })
-            }, enabled = !busy && completed == template.size) { Text("Save timestamped inspection") }
+            }, enabled = !busy && completedChecklist == template.size) { Text("Save timestamped inspection") }
+        }
+    }
+}
+
+@Composable
+private fun SpaceFindingCard(
+    finding: SweepFinding,
+    shortIdentifier: String?,
+    comparable: Boolean,
+    expected: Boolean,
+    expanded: Boolean,
+    busy: Boolean,
+    onToggleExpand: () -> Unit,
+    onExpected: () -> Unit,
+) {
+    OutlinedCard(onClick = onToggleExpand, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    SweepTriage.displayName(finding),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                StrengthPill(finding.rssi, includeRssi = true)
+            }
+            Text(SweepTriage.plainSummary(finding), style = MaterialTheme.typography.bodySmall)
+            val meta = listOfNotNull(
+                SweepMapper.categoryLabel(finding.category),
+                finding.transport,
+                shortIdentifier,
+                if (finding.randomizedAddress) "Rotating address" else null,
+            ).joinToString(" · ")
+            Text(meta, style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (expanded) "Hide details" else "Tap for why it matched",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SweepTeal,
+                )
+                if (comparable) {
+                    TextButton(onClick = onExpected, enabled = !busy) {
+                        Text(if (expected) "Remove expected" else "Mark expected")
+                    }
+                }
+            }
+            if (expanded) {
+                HorizontalDivider()
+                Text(SweepTriage.displayInterpretation(finding), style = MaterialTheme.typography.bodySmall)
+                Text("Observations: ${finding.observations}", style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+                if (finding.signatureNames.isNotEmpty()) {
+                    Text("Matched signatures: ${finding.signatureNames.joinToString(" · ")}", style = MaterialTheme.typography.bodySmall)
+                }
+                finding.evidence.forEach { ev ->
+                    Text("${ev.label}: ${ev.value}", style = MaterialTheme.typography.bodySmall, color = SweepMuted)
+                }
+            }
         }
     }
 }

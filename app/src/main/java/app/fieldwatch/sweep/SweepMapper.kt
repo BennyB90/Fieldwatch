@@ -29,21 +29,48 @@ object SweepMapper {
         val matched = enabledCatalog.filter { fleet ->
             fleet.id in directIds || (fleet.isCluster() && fleet.id in sighting.fleetIds)
         }
+        val matchedRules = matched.associate { fleet ->
+            fleet.id to fleet.rules.filter { it.enabled && ruleMatches(sighting, it) }
+        }
+        val samsungRules = matchedRules["fleet-smarttag"].orEmpty()
+        val genericSamsung = samsungRules.isNotEmpty() && samsungRules.all {
+            it.kind == RuleKind.MANUFACTURER_ID && it.companyId == 0x0075
+        }
+        val appleRules = matchedRules["fleet-airtag"].orEmpty()
+        val offlineFinding = appleRules.isNotEmpty() && appleRules.all {
+            it.kind == RuleKind.MANUFACTURER_DATA && it.companyId == 0x004C && it.dataPrefixHex == "12"
+        }
+        val finders = matched.filter { it.kind == SignatureClass.FINDER && !(genericSamsung && it.id == "fleet-smarttag") }
+        val specificFinder = finders.firstOrNull { !(offlineFinding && it.id == "fleet-airtag") }
+        val sharedFindMy = offlineFinding && specificFinder == null
         val decoded = runCatching { OpenDroneId.fromFacts(sighting.facts) }.getOrDefault(PayloadLocation())
         val remoteIdDecoded = decoded.basicId || !decoded.uasId.isNullOrBlank() ||
             !decoded.selfId.isNullOrBlank() || decoded.pin() != null ||
             PayloadLocation.validCoord(decoded.opLat, decoded.opLon) || decoded.opKind?.let { it in 0..2 } == true
         val category = when {
             remoteIdDecoded || matched.any { it.kind == SignatureClass.DRONE } -> SweepCategory.DRONE
-            matched.any { it.kind == SignatureClass.FINDER } -> SweepCategory.TRACKER
+            finders.isNotEmpty() -> SweepCategory.TRACKER
             matched.any { it.kind == SignatureClass.CAMERA } -> SweepCategory.CAMERA
             else -> SweepCategory.OTHER
+        }
+        val primary = when (category) {
+            SweepCategory.TRACKER -> specificFinder ?: finders.first()
+            SweepCategory.DRONE -> matched.firstOrNull { it.kind == SignatureClass.DRONE }
+            SweepCategory.CAMERA -> matched.first { it.kind == SignatureClass.CAMERA }
+            SweepCategory.OTHER -> matched.firstOrNull()
+        }
+        val name = when {
+            category == SweepCategory.TRACKER && primary != null && (primary.id == "fleet-airtag" && !sharedFindMy || primary.id == "fleet-smarttag") -> primary.name
+            sighting.name.isNotBlank() -> sighting.name
+            category == SweepCategory.TRACKER && sharedFindMy -> SweepTriage.FIND_MY_NAME
+            category == SweepCategory.OTHER && genericSamsung -> SweepTriage.SAMSUNG_NAME
+            else -> primary?.name ?: categoryLabel(category)
         }
         val evidence = buildList {
             if (matched.isEmpty() && !remoteIdDecoded) add(SweepEvidence("Radio observation", "No catalog signature matched."))
             matched.forEach { fleet ->
                 add(SweepEvidence("Matched signature", fleet.name))
-                fleet.rules.filter { it.enabled && ruleMatches(sighting, it) }.forEach { rule ->
+                matchedRules.getValue(fleet.id).forEach { rule ->
                     add(ruleEvidence(fleet, rule, sighting))
                 }
                 if (fleet.isCluster()) {
@@ -52,6 +79,11 @@ object SweepMapper {
                     add(SweepEvidence("Cluster signature", "Upstream peer-group match; peer details are not in this finding."))
                 }
             }
+            if (genericSamsung) add(SweepEvidence("Broadcast scope", SweepTriage.SAMSUNG_INTERPRETATION))
+            if (sharedFindMy) add(SweepEvidence("Broadcast scope", "Shared Apple Find My format used by iPhones, Macs, AirPods, and AirTags — not exclusive to AirTags."))
+            if (offlineFinding && specificFinder != null) add(SweepEvidence("Dedicated finder match", specificFinder.name))
+            if (sighting.name.isNotBlank() && sighting.name != name) add(SweepEvidence("Advertised name", sighting.name))
+            if (sighting.hiddenSsid) add(SweepEvidence("Network name", "Hidden SSID"))
             if (remoteIdDecoded) add(SweepEvidence("Remote ID", "OpenDroneID message decoded from advertised radio data."))
             if (sighting.channel > 0) add(SweepEvidence("Wi-Fi channel", sighting.channel.toString()))
             if (sighting.randomized) add(SweepEvidence("Address behavior", "Randomized address; a changed address may represent the same device."))
@@ -80,23 +112,27 @@ object SweepMapper {
         }
         return SweepFinding(
             id = sighting.key,
-            name = sighting.name.takeIf { it.isNotBlank() } ?: matched.firstOrNull()?.name ?: categoryLabel(category),
+            name = name,
             category = category,
             transport = if (sighting.facts.serviceData.any { it.uuid == OpenDroneId.NAN_SERVICE_NAME }) "WIFI NAN" else sighting.kind.name,
             rssi = sighting.rssi,
             firstSeenAt = sighting.firstSeen,
             lastSeenAt = sighting.lastSeen,
             observations = sighting.hitCount,
-            signatureNames = matched.map { it.name }.distinct(),
+            signatureNames = (listOfNotNull(primary?.name) + matched.map { it.name }).distinct(),
             evidence = evidence,
             nextSteps = nextSteps(category),
             identifier = sighting.mac,
             randomizedAddress = sighting.randomized,
             dronePins = pins,
             droneId = location.uasId,
-            interpretation = if (category == SweepCategory.DRONE && !remoteIdDecoded) {
-                "A drone-related catalog signature matched. No Remote ID message was decoded from the current radio evidence; identity and flight status remain unverified."
-            } else interpretation(category),
+            interpretation = when {
+                category == SweepCategory.TRACKER && sharedFindMy -> SweepTriage.FIND_MY_INTERPRETATION
+                category == SweepCategory.OTHER && genericSamsung -> SweepTriage.SAMSUNG_INTERPRETATION
+                category == SweepCategory.DRONE && !remoteIdDecoded ->
+                    "A drone-related catalog signature matched. No Remote ID message was decoded from the current radio evidence; identity and flight status remain unverified."
+                else -> interpretation(category)
+            },
         )
     }
 

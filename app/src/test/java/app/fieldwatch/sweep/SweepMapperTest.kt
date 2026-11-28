@@ -88,6 +88,61 @@ class SweepMapperTest {
     }
 
     @Test
+    fun samsungCompanyIdAloneDescribesAnOrdinaryBluetoothDevice() {
+        val samsung = radio("").copy(manufacturerId = 0x0075)
+        val catalog = DefaultCatalog.fleets()
+        val finding = SweepMapper.finding(samsung, catalog)
+        assertEquals(SweepCategory.OTHER, finding.category)
+        assertEquals("Samsung BLE device", finding.name)
+        assertTrue(finding.interpretation.contains("0x0075"))
+        assertTrue(finding.evidence.any { it.label == "Broadcast scope" })
+        assertEquals("Living room TV", SweepMapper.finding(samsung.copy(name = "Living room TV"), catalog).name)
+
+        val tile = SweepMapper.finding(samsung.copy(serviceUuids = listOf("FEED")), catalog)
+        assertEquals(SweepCategory.TRACKER, tile.category)
+        assertTrue(tile.name.contains("Tile"))
+    }
+
+    @Test
+    fun smartTagServiceOrNameSupportsTheTrackerSignature() {
+        val samsung = radio("").copy(manufacturerId = 0x0075)
+        listOf(samsung.copy(serviceUuids = listOf("FD5A")), samsung.copy(name = "Galaxy SmartTag")).forEach {
+            val tag = SweepMapper.finding(it, DefaultCatalog.fleets())
+            assertEquals(SweepCategory.TRACKER, tag.category)
+            assertEquals("Samsung SmartTags", tag.name)
+            assertTrue(SweepTriage.isPriority(tag.copy(rssi = -95)))
+        }
+    }
+
+    @Test
+    fun offlineFindingPayloadAloneIsASharedFindMyBroadcast() {
+        val apple = radio("").copy(manufacturerId = 0x004C, manufacturerDataHex = "1200", rssi = -91)
+        val finding = SweepMapper.finding(apple, DefaultCatalog.fleets())
+        assertEquals(SweepCategory.TRACKER, finding.category)
+        assertEquals("Apple Find My device", finding.name)
+        assertTrue(finding.interpretation.contains("iPhones, Macs"))
+        assertTrue(finding.evidence.any { it.label == "Broadcast scope" && "not exclusive to AirTags" in it.value })
+        assertTrue(SweepTriage.isSharedFindMyBroadcast(finding))
+        assertFalse(SweepTriage.isPriority(finding))
+        val named = SweepMapper.finding(apple.copy(name = "Accessory"), DefaultCatalog.fleets())
+        assertEquals("Accessory", named.name)
+        assertTrue(SweepTriage.isSharedFindMyBroadcast(named))
+    }
+
+    @Test
+    fun airTagServiceOrNameRemainsAPriorityAtWeakStrength() {
+        val apple = radio("").copy(manufacturerId = 0x004C, manufacturerDataHex = "1200", rssi = -91)
+        listOf(apple.copy(serviceUuids = listOf("FD44")), apple.copy(name = "Keys AirTag")).forEach {
+            val tag = SweepMapper.finding(it, DefaultCatalog.fleets())
+            assertEquals(SweepCategory.TRACKER, tag.category)
+            assertEquals("Apple AirTags", tag.name)
+            assertEquals(SweepMapper.interpretation(SweepCategory.TRACKER), tag.interpretation)
+            assertFalse(SweepTriage.isSharedFindMyBroadcast(tag))
+            assertTrue(SweepTriage.isPriority(tag))
+        }
+    }
+
+    @Test
     fun actualOpenDroneIdDecodedWithoutACatalogRowGetsAircraftAndTakeoffPins() {
         val device = radio("").copy(facts = RadioFacts(serviceData = listOf(
             ServiceDataRecord("FFFA", "0D0D" + OpenDroneIdReferenceFixtures.PACK_A),

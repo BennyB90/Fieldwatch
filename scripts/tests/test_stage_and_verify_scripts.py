@@ -162,15 +162,15 @@ class StageAndVerifyScriptTests(unittest.TestCase):
                     "installers": {
                         "sweep": {
                             "package": "app.fieldwatch.sweep",
-                            "versionName": "1.1.26-sweep-alpha.6",
-                            "versionCode": "40",
+                            "versionName": "1.1.26-sweep-alpha.7",
+                            "versionCode": "41",
                             "targetSdk": "36",
                             "sha256": stager.sha256_file(apk_dir / "sweep" / "app-sweep.apk"),
                         },
                         "sweepRadio": {
                             "package": "app.fieldwatch.sweep.radio",
-                            "versionName": "1.1.26-sweep-radio-alpha.6",
-                            "versionCode": "40",
+                            "versionName": "1.1.26-sweep-radio-alpha.7",
+                            "versionCode": "41",
                             "targetSdk": "36",
                             "sha256": stager.sha256_file(apk_dir / "sweepRadio" / "app-sweepRadio.apk"),
                         },
@@ -180,9 +180,9 @@ class StageAndVerifyScriptTests(unittest.TestCase):
             )
             manifest = stager.stage_site(site_dir, apk_dir, verification_json=ver_json, copy_apks=False)
             self.assertFalse((site_dir / "downloads" / "app-sweep.apk").exists())
-            self.assertEqual("40", manifest["installers"]["sweep"]["versionCode"])
+            self.assertEqual("41", manifest["installers"]["sweep"]["versionCode"])
             updated_html = (site_dir / "index.html").read_text(encoding="utf-8")
-            self.assertIn("1.1.26-sweep-alpha.6 (code 40)", updated_html)
+            self.assertIn("1.1.26-sweep-alpha.7 (code 41)", updated_html)
             self.assertIn(manifest["installers"]["sweep"]["sha256"], updated_html)
 
             bad_json = root / "bad.json"
