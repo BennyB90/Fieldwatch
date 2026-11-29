@@ -279,7 +279,7 @@ private fun ScanScreen(
         if (error != null) Notice(Icons.Outlined.WarningAmber, "Scan needs attention", error, MaterialTheme.colorScheme.errorContainer)
         if (session?.error != null && session.error != error) Notice(Icons.Outlined.WarningAmber, "Session note", session.error, MaterialTheme.colorScheme.errorContainer)
         RadioCoverage(if (session != null && !active) session.coverage else coverage, onSettings,
-            sample = session?.demo == true, scanAttempted = session != null)
+            sample = session?.demo == true, scanActive = active, sessionCompleted = session != null && !active)
         if (session == null) {
             SectionHeading("A little awareness goes a long way.")
             Text("Look for nearby tracker broadcasts, camera indicators, Remote ID drones and other matching signals.", style = MaterialTheme.typography.bodyLarge, color = SweepMuted)
@@ -364,9 +364,19 @@ private fun ScanHero(session: SweepSession?, starting: Boolean, now: Long, onSta
 }
 
 @Composable
-private fun RadioCoverage(coverage: SweepCoverage, onSettings: () -> Unit, sample: Boolean, scanAttempted: Boolean) {
-    val needsAttention = coverage.droppedSamples > 0 || !sample && (!coverage.bleReady || !coverage.wifiReady ||
-        (scanAttempted && coverage.wifiNanSupported && !coverage.wifiNanRunning))
+private fun RadioCoverage(
+    coverage: SweepCoverage,
+    onSettings: () -> Unit,
+    sample: Boolean,
+    scanActive: Boolean,
+    sessionCompleted: Boolean,
+) {
+    val nanStoppedCleanly = sessionCompleted && coverage.wifiNanAvailable && coverage.wifiNanStatus == "Wi-Fi NAN stopped"
+    val nanIssue = coverage.wifiNanSupported && (
+        (scanActive && !coverage.wifiNanRunning && coverage.wifiNanStatus != "Not started") ||
+            (sessionCompleted && !coverage.wifiNanRunning && !nanStoppedCleanly)
+        )
+    val needsAttention = coverage.droppedSamples > 0 || !sample && (!coverage.bleReady || !coverage.wifiReady || nanIssue)
     var showDetails by rememberSaveable(needsAttention) { mutableStateOf(false) }
     val expanded = needsAttention || showDetails
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(18.dp)).border(1.dp, SweepLine, RoundedCornerShape(18.dp)).padding(horizontal = 12.dp)) {
@@ -390,7 +400,8 @@ private fun RadioCoverage(coverage: SweepCoverage, onSettings: () -> Unit, sampl
         HorizontalDivider(color = SweepLine)
         RadioRow(Icons.Outlined.Wifi, "Wi-Fi", coverage.wifiReady, coverage.wifiSupported, coverage.wifiStatus, coverage.wifiSamples)
         HorizontalDivider(color = SweepLine)
-        RadioRow(Icons.Outlined.Air, "Drone Wi-Fi NAN", coverage.wifiNanRunning, coverage.wifiNanSupported, coverage.wifiNanStatus, coverage.wifiNanSamples)
+        val nanReadyOrIdle = coverage.wifiNanRunning || nanStoppedCleanly || (!scanActive && !sessionCompleted && coverage.wifiNanAvailable)
+        RadioRow(Icons.Outlined.Air, "Drone Wi-Fi NAN", nanReadyOrIdle, coverage.wifiNanSupported, coverage.wifiNanStatus, coverage.wifiNanSamples)
         if (coverage.droppedSamples > 0) Text("${coverage.droppedSamples} radio samples were dropped. Coverage is incomplete.", style = MaterialTheme.typography.bodySmall, color = SweepAmber)
         Text(
             "Wi-Fi vendor fields: ${if (coverage.wifiIeAvailable) "available" else "unavailable"}. Extended Bluetooth: ${when (coverage.bleExtendedSupported) { true -> "phone reports support"; false -> "unsupported"; null -> "capability unknown" }}. Wi-Fi NAN: ${if (coverage.wifiNanAvailable) "available" else "unavailable"}.",
